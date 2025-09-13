@@ -1,0 +1,58 @@
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: flask-pipeline-ci
+spec:
+  tasks:
+    - name: git-clone
+      taskSpec:
+        steps:
+          - name: clone
+            image: alpine/git
+            script: |
+              git clone https://github.com/WalidLabidi001/flask-openshift-demo /workspace/output
+
+    - name: debug
+      runAfter: [git-clone]
+      taskSpec:
+        steps:
+          - name: check
+            image: alpine
+            workingDir: /workspace/output
+            script: |
+              echo "==> Files in repo"
+              ls -l
+              cat requirements.txt || echo "❌ requirements.txt missing"
+
+    - name: run-tests
+      runAfter: [debug]
+      taskSpec:
+        steps:
+          - name: pytest
+            image: python:3.12
+            workingDir: /workspace/output
+            script: |
+              pip install -r requirements.txt
+              pytest -v || exit 1
+
+    - name: build-image
+      runAfter: [run-tests]
+      taskSpec:
+        steps:
+          - name: build
+            image: quay.io/buildah/stable
+            securityContext:
+              privileged: true
+            workingDir: /workspace/output
+            script: |
+              buildah bud -t image-registry.openshift-image-registry.svc:5000/$(context.pipelineRun.namespace)/flask-s2i:latest .
+              buildah push image-registry.openshift-image-registry.svc:5000/$(context.pipelineRun.namespace)/flask-s2i:latest
+
+    - name: deploy
+      runAfter: [build-image]
+      taskSpec:
+        steps:
+          - name: rollout
+            image: quay.io/openshift/origin-cli:latest
+            script: |
+              oc rollout restart deployment/flask-s2i -n $(context.pipelineRun.namespace)
